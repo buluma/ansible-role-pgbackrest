@@ -1,3 +1,5 @@
 ---
 pgbackrest_command: "/usr/bin/pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza={{ pgbackrest_stanza }}"
 pgbackrest_archive_command: "{{ pgbackrest_command }} archive-push %p"
+pgbackrest_fedora: "{{ ansible_facts['distribution'] == 'Fedora' }}"
+pgbackrest_fedora_signing_key: "https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-Fedora"

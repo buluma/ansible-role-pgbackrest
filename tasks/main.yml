@@ -2,10 +2,14 @@
 - name: Validate supported platform and cluster settings
   ansible.builtin.assert:
     that:
-      - ansible_facts['distribution'] == 'Debian'
-      - ansible_facts['distribution_major_version'] in ['12', '13']
+      - >-
+        (ansible_facts['distribution'] == 'Debian' and ansible_facts['distribution_major_version'] in ['12', '13'])
+        or (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] in ['22.04', '24.04', '26.04'])
+        or (pgbackrest_fedora and ansible_facts['distribution_major_version'] == '44' and ansible_facts['architecture'] == 'x86_64')
       - pgbackrest_stanza is match('^[A-Za-z0-9_-]+$')
-      - pgbackrest_postgresql_service is match('^postgresql@[0-9]+-[A-Za-z0-9_-]+$')
+      - >-
+        pgbackrest_postgresql_service is match('^postgresql(-[0-9]+)?$') if pgbackrest_fedora
+        else pgbackrest_postgresql_service is match('^postgresql@[0-9]+-[A-Za-z0-9_-]+$')
       - pgbackrest_pg_port | string is match('^[0-9]+$')
       - pgbackrest_pg_port | int >= 1 and pgbackrest_pg_port | int <= 65535
       - pgbackrest_retention_full | string is match('^[1-9][0-9]*$')
@@ -13,7 +17,9 @@
       - pgbackrest_backup_hour | int <= 23
       - pgbackrest_backup_minute | string is match('^[0-9]{1,2}$')
       - pgbackrest_backup_minute | int <= 59
-    fail_msg: Set the existing Debian cluster's PostgreSQL unit and valid pgBackRest settings.
+    fail_msg: >-
+      Set the existing cluster's PostgreSQL unit and valid pgBackRest settings on
+      Debian 12/13, Ubuntu 22.04/24.04/26.04, or Fedora 44 x86_64.
 
 - name: Validate absolute paths for PostgreSQL and pgBackRest
   ansible.builtin.assert:
@@ -91,13 +97,42 @@
       - pgbackrest_repo.stat.isdir and pgbackrest_repo.stat.pw_name == 'postgres'
   when: pgbackrest_repo.stat.exists
 
-- name: Install pgBackRest and cron
-  ansible.builtin.apt:
+- name: Configure the PostgreSQL RPM source on Fedora
+  when: pgbackrest_fedora
+  block:
+    - name: Install GnuPG for signing-key verification
+      ansible.builtin.package:
+        name: gnupg2
+        state: present
+      register: pgbackrest_fedora_gnupg
+
+    - name: Trust the verified PostgreSQL Fedora signing key
+      ansible.builtin.rpm_key:
+        key: "{{ pgbackrest_fedora_signing_key }}"
+        fingerprint: D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20
+        state: present
+      when: not ansible_check_mode or not pgbackrest_fedora_gnupg.changed
+
+    - name: Enable only pgBackRest from the PostgreSQL Fedora repository
+      ansible.builtin.yum_repository:
+        name: pgbackrest-pgdg
+        description: PostgreSQL RPM repository for pgBackRest
+        baseurl: "https://download.postgresql.org/pub/repos/yum/common/fedora/fedora-44-x86_64/"
+        includepkgs:
+          - pgbackrest
+        gpgcheck: true
+        gpgkey: "{{ pgbackrest_fedora_signing_key }}"
+        state: present
+      register: pgbackrest_fedora_repository
+
+- name: Install pgBackRest and the system scheduler
+  ansible.builtin.package:
     name:
-      - cron
       - pgbackrest
+      - "{{ 'cronie' if pgbackrest_fedora else 'cron' }}"
     state: present
   register: pgbackrest_packages
+  when: not ansible_check_mode or not (pgbackrest_fedora_repository.changed | default(false))
 
 - name: Create the backup repository
   ansible.builtin.file:
@@ -170,11 +205,11 @@
     owner: root
     group: root
     mode: "0644"
-  when: not ansible_check_mode or not pgbackrest_packages.changed
+  when: not ansible_check_mode or not (pgbackrest_packages.changed or pgbackrest_packages.skipped | default(false))
 
 - name: Enable and start cron
   ansible.builtin.service:
-    name: cron
+    name: "{{ 'crond' if pgbackrest_fedora else 'cron' }}"
     enabled: true
     state: started
   when: not ansible_check_mode

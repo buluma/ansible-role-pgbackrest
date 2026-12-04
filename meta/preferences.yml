@@ -4,5 +4,16 @@ platforms:
     versions:
       - bookworm
       - trixie
+  - name: Fedora
+    versions:
+      # PGDG ships the Fedora 44 x86_64 package. Fedora 45 is outside the shared Python test matrix.
+      - "44"
+  - name: Ubuntu
+    versions:
+      - resolute
+      - noble
+      - jammy
+# Preserve this scenario's explicit dependency and test sequence on regeneration.
+generate_molecule: false
 docker_image: docker-molecule-images
 docker_tag: debian12

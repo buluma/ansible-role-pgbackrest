@@ -3,25 +3,43 @@
   hosts: all
   become: true
   gather_facts: false
-  tasks:
-    - name: Install Python on minimal container images
-      ansible.builtin.raw: |
-        if [ ! -x /usr/bin/python3 ]; then
-          apt-get update -qq &&
-          DEBIAN_FRONTEND=noninteractive apt-get install -qy python3 &&
-          echo "Python installed"
-        fi
-      register: pgbackrest_test_python
-      changed_when: "'Python installed' in pgbackrest_test_python.stdout"
 
-    - name: Install PostgreSQL and test prerequisites
-      ansible.builtin.apt:
+  pre_tasks:
+    - name: Install Python and sudo when missing
+      ansible.builtin.raw: |
+        set -e
+        if [ -x /usr/bin/python3 ] && command -v sudo >/dev/null 2>&1; then
+          exit 0
+        fi
+        if command -v apt-get >/dev/null 2>&1; then
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qy python3 sudo
+        else
+          dnf -y install python3 sudo
+        fi
+        echo "Bootstrap prerequisites installed"
+      become: false
+      register: pgbackrest_test_prerequisites
+      changed_when: "'Bootstrap prerequisites installed' in pgbackrest_test_prerequisites.stdout"
+
+  roles:
+    - role: buluma.bootstrap
+
+  tasks:
+    - name: Install PostgreSQL and ACL support
+      ansible.builtin.package:
         name:
           - acl
-          - postgresql
-          - sudo
-        cache_valid_time: 3600
-    - name: Start the default cluster
+          - "{{ 'postgresql-server' if ansible_facts['distribution'] == 'Fedora' else 'postgresql' }}"
+        state: present
+
+    - name: Initialize PostgreSQL on Fedora
+      ansible.builtin.command:
+        cmd: /usr/bin/postgresql-setup --initdb
+        creates: /var/lib/pgsql/data/PG_VERSION
+      when: ansible_facts['distribution'] == 'Fedora'
+
+    - name: Start PostgreSQL
       ansible.builtin.service:
         name: postgresql
         state: started

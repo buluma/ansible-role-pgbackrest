@@ -3,7 +3,10 @@ set -eu
 
 work_dir=$(mktemp -d)
 restore_dir="$work_dir/restore"
-pg_ctl="/usr/lib/postgresql/$(psql -XAtqc 'SHOW server_version_num' | cut -c1-2)/bin/pg_ctl"
+cron_service=${1:?Expected the cron service name}
+if ! pg_ctl=$(command -v pg_ctl); then
+    pg_ctl="/usr/lib/postgresql/$(psql -XAtqc 'SHOW server_version_num' | cut -c1-2)/bin/pg_ctl"
+fi
 cleanup() {
     result=$?
     if [ "$result" -ne 0 ] && [ -f "$work_dir/postgresql.log" ]; then
@@ -20,7 +23,7 @@ backrest() {
     pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza=main "$@"
 }
 
-systemctl is-active --quiet cron
+systemctl is-active --quiet "$cron_service"
 grep -Fxq '0 2 * * 0 postgres /usr/bin/pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza=main --type=full backup' /etc/cron.d/pgbackrest-buluma
 grep -Fxq '0 2 * * 1-6 postgres /usr/bin/pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza=main --type=diff backup' /etc/cron.d/pgbackrest-buluma
 

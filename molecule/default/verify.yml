@@ -4,6 +4,7 @@
   become: true
   tasks:
     - name: Verify archive health and recover to a point between two writes
-      ansible.builtin.script: verify.sh
+      ansible.builtin.script:
+        cmd: "verify.sh {{ 'crond' if ansible_facts['distribution'] == 'Fedora' else 'cron' }}"
       become_user: postgres
       changed_when: false

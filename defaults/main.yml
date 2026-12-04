@@ -1,5 +1,5 @@
 ---
-# Required paths and systemd unit of the existing primary.
+# Required cluster paths and systemd unit, without the .service suffix.
 pgbackrest_pgdata: ""
 pgbackrest_postgresql_conf: ""
 pgbackrest_postgresql_service: ""

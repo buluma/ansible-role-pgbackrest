@@ -1,6 +1,6 @@
 # [Ansible role pgbackrest](#ansible-role-pgbackrest)
 
-Schedule pgBackRest backups and archive WAL for a Debian PostgreSQL primary.
+Schedule pgBackRest backups and archive WAL for a PostgreSQL primary.
 
 |GitHub|Issues|Pull Requests|Version|Downloads|
 |------|------|-------------|-------|---------|
@@ -15,13 +15,24 @@ This example is taken from [`molecule/default/converge.yml`](https://github.com/
 - name: Configure pgBackRest on the default PostgreSQL cluster
   hosts: all
   become: true
+  vars:
+    pgbackrest_test_postgresql_versions:
+      bookworm: "15"
+      trixie: "17"
+      jammy: "14"
+      noble: "16"
+      resolute: "18"
+    pgbackrest_test_version: "{{ pgbackrest_test_postgresql_versions[ansible_facts['distribution_release']] }}"
+    pgbackrest_test_fedora: "{{ ansible_facts['distribution'] == 'Fedora' }}"
   roles:
     - role: ansible-role-pgbackrest
-      pgbackrest_pgdata: "/var/lib/postgresql/{{ pgbackrest_test_version }}/main"
-      pgbackrest_postgresql_conf: "/etc/postgresql/{{ pgbackrest_test_version }}/main/postgresql.conf"
-      pgbackrest_postgresql_service: "postgresql@{{ pgbackrest_test_version }}-main"
+      pgbackrest_pgdata: >-
+        {{ '/var/lib/pgsql/data' if pgbackrest_test_fedora else '/var/lib/postgresql/' ~ pgbackrest_test_version ~ '/main' }}
+      pgbackrest_postgresql_conf: >-
+        {{ '/var/lib/pgsql/data/postgresql.conf' if pgbackrest_test_fedora
+        else '/etc/postgresql/' ~ pgbackrest_test_version ~ '/main/postgresql.conf' }}
+      pgbackrest_postgresql_service: "{{ 'postgresql' if pgbackrest_test_fedora else 'postgresql@' ~ pgbackrest_test_version ~ '-main' }}"
       pgbackrest_repo_path: /srv/pgbackrest
-      pgbackrest_test_version: "{{ {'12': '15', '13': '17'}[ansible_facts['distribution_major_version']] }}"
 ```
 
 The machine needs to be prepared. In CI this is done using [`molecule/default/prepare.yml`](https://github.com/buluma/ansible-role-pgbackrest/blob/master/molecule/default/prepare.yml):
@@ -32,25 +43,43 @@ The machine needs to be prepared. In CI this is done using [`molecule/default/pr
   hosts: all
   become: true
   gather_facts: false
-  tasks:
-    - name: Install Python on minimal container images
-      ansible.builtin.raw: |
-        if [ ! -x /usr/bin/python3 ]; then
-          apt-get update -qq &&
-          DEBIAN_FRONTEND=noninteractive apt-get install -qy python3 &&
-          echo "Python installed"
-        fi
-      register: pgbackrest_test_python
-      changed_when: "'Python installed' in pgbackrest_test_python.stdout"
 
-    - name: Install PostgreSQL and test prerequisites
-      ansible.builtin.apt:
+  pre_tasks:
+    - name: Install Python and sudo when missing
+      ansible.builtin.raw: |
+        set -e
+        if [ -x /usr/bin/python3 ] && command -v sudo >/dev/null 2>&1; then
+          exit 0
+        fi
+        if command -v apt-get >/dev/null 2>&1; then
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -qy python3 sudo
+        else
+          dnf -y install python3 sudo
+        fi
+        echo "Bootstrap prerequisites installed"
+      become: false
+      register: pgbackrest_test_prerequisites
+      changed_when: "'Bootstrap prerequisites installed' in pgbackrest_test_prerequisites.stdout"
+
+  roles:
+    - role: buluma.bootstrap
+
+  tasks:
+    - name: Install PostgreSQL and ACL support
+      ansible.builtin.package:
         name:
           - acl
-          - postgresql
-          - sudo
-        cache_valid_time: 3600
-    - name: Start the default cluster
+          - "{{ 'postgresql-server' if ansible_facts['distribution'] == 'Fedora' else 'postgresql' }}"
+        state: present
+
+    - name: Initialize PostgreSQL on Fedora
+      ansible.builtin.command:
+        cmd: /usr/bin/postgresql-setup --initdb
+        creates: /var/lib/pgsql/data/PG_VERSION
+      when: ansible_facts['distribution'] == 'Fedora'
+
+    - name: Start PostgreSQL
       ansible.builtin.service:
         name: postgresql
         state: started
@@ -60,7 +89,7 @@ Also see a [full explanation and example](https://buluma.github.io/how-to-use-th
 
 ## Deploying on an existing primary
 
-Run the role after PostgreSQL is installed and running, for example after `buluma.postgres` or after `buluma.postgresql_replication` on the primary only. The role supports a single PostgreSQL cluster per Debian 12 or 13 host with the standard `postgres` account and local socket authentication. Set the data directory, active configuration file, cluster-specific service unit, and dedicated repository path explicitly. If you connect to the host as an unprivileged Ansible user, install `acl` so Ansible can transfer modules for the `postgres` account.
+Run the role after PostgreSQL is installed and running, for example after `buluma.postgres` or after `buluma.postgresql_replication` on the primary only. The role supports a single PostgreSQL cluster per host with the standard `postgres` account and local socket authentication. The supported distributions are Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, and Fedora 44 on x86-64. Set the data directory, active configuration file, cluster-specific service unit, and dedicated repository path explicitly. If you connect to the host as an unprivileged Ansible user, install `acl` so Ansible can transfer modules for the `postgres` account.
 
 Add the following role entry after the PostgreSQL role in a play with `become: true`.
 
@@ -72,6 +101,8 @@ roles:
     pgbackrest_postgresql_service: postgresql@17-main
     pgbackrest_repo_path: /srv/pgbackrest
 ```
+
+On Fedora, the distribution cluster normally uses `/var/lib/pgsql/data` for PGDATA and `postgresql` for the service unit. The role installs the signed pgBackRest RPM from the PostgreSQL Yum repository and restricts that repository to pgBackRest. On SELinux-enforcing hosts, ensure host policy gives PostgreSQL access to the chosen repository and pgBackRest log paths.
 
 Place the repository on dedicated storage outside PGDATA. Mount the storage before applying the role, and give any existing repository directory to `postgres`. The role will refuse to replace another archive command or library. It restarts the selected cluster when enabling WAL archiving, so allow for a maintenance window. In a replicated deployment, point the role at the current primary and plan backup continuity separately when promoting a standby.
 
@@ -103,7 +134,7 @@ The default values for the variables are set in [`defaults/main.yml`](https://gi
 
 ```yaml
 ---
-# Required paths and systemd unit of the existing primary.
+# Required cluster paths and systemd unit, without the .service suffix.
 pgbackrest_pgdata: ""
 pgbackrest_postgresql_conf: ""
 pgbackrest_postgresql_service: ""
@@ -134,11 +165,13 @@ Here is an overview of related roles:
 
 ## [Compatibility](#compatibility)
 
-This role has been tested on these [container images](https://hub.docker.com/u/buluma):
+Molecule runs against these [container images](https://hub.docker.com/u/buluma):
 
 |container|tags|
 |---------|----|
 |[Debian](https://hub.docker.com/r/buluma/docker-molecule-images)|bookworm, trixie|
+|[Fedora](https://hub.docker.com/r/buluma/docker-molecule-images)|44 (x86-64)|
+|[Ubuntu](https://hub.docker.com/r/buluma/docker-molecule-images)|jammy, noble, resolute|
 
 The role requires ansible-core 2.19 or later.
 

@@ -2,10 +2,21 @@
 - name: Configure pgBackRest on the default PostgreSQL cluster
   hosts: all
   become: true
+  vars:
+    pgbackrest_test_postgresql_versions:
+      bookworm: "15"
+      trixie: "17"
+      jammy: "14"
+      noble: "16"
+      resolute: "18"
+    pgbackrest_test_version: "{{ pgbackrest_test_postgresql_versions[ansible_facts['distribution_release']] }}"
+    pgbackrest_test_fedora: "{{ ansible_facts['distribution'] == 'Fedora' }}"
   roles:
     - role: ansible-role-pgbackrest
-      pgbackrest_pgdata: "/var/lib/postgresql/{{ pgbackrest_test_version }}/main"
-      pgbackrest_postgresql_conf: "/etc/postgresql/{{ pgbackrest_test_version }}/main/postgresql.conf"
-      pgbackrest_postgresql_service: "postgresql@{{ pgbackrest_test_version }}-main"
+      pgbackrest_pgdata: >-
+        {{ '/var/lib/pgsql/data' if pgbackrest_test_fedora else '/var/lib/postgresql/' ~ pgbackrest_test_version ~ '/main' }}
+      pgbackrest_postgresql_conf: >-
+        {{ '/var/lib/pgsql/data/postgresql.conf' if pgbackrest_test_fedora
+        else '/etc/postgresql/' ~ pgbackrest_test_version ~ '/main/postgresql.conf' }}
+      pgbackrest_postgresql_service: "{{ 'postgresql' if pgbackrest_test_fedora else 'postgresql@' ~ pgbackrest_test_version ~ '-main' }}"
       pgbackrest_repo_path: /srv/pgbackrest
-      pgbackrest_test_version: "{{ {'12': '15', '13': '17'}[ansible_facts['distribution_major_version']] }}"
