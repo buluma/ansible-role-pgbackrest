@@ -1,0 +1,3 @@
+---
+pgbackrest_command: "/usr/bin/pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza={{ pgbackrest_stanza }}"
+pgbackrest_archive_command: "{{ pgbackrest_command }} archive-push %p"

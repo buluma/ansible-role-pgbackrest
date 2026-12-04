@@ -1,0 +1,15 @@
+---
+# Required paths and systemd unit of the existing primary.
+pgbackrest_pgdata: ""
+pgbackrest_postgresql_conf: ""
+pgbackrest_postgresql_service: ""
+pgbackrest_repo_path: ""
+
+pgbackrest_stanza: main
+pgbackrest_pg_port: 5432
+pgbackrest_pg_socket_path: /var/run/postgresql
+# Count of full backups. WAL is retained back to the oldest retained full.
+pgbackrest_retention_full: 2
+# Schedule in the host's local time, with full backups on Sundays.
+pgbackrest_backup_hour: "2"
+pgbackrest_backup_minute: "0"

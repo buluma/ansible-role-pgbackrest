@@ -1,0 +1,180 @@
+---
+- name: Validate supported platform and cluster settings
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Debian'
+      - ansible_facts['distribution_major_version'] in ['12', '13']
+      - pgbackrest_stanza is match('^[A-Za-z0-9_-]+$')
+      - pgbackrest_postgresql_service is match('^postgresql@[0-9]+-[A-Za-z0-9_-]+$')
+      - pgbackrest_pg_port | string is match('^[0-9]+$')
+      - pgbackrest_pg_port | int >= 1 and pgbackrest_pg_port | int <= 65535
+      - pgbackrest_retention_full | string is match('^[1-9][0-9]*$')
+      - pgbackrest_backup_hour | string is match('^[0-9]{1,2}$')
+      - pgbackrest_backup_hour | int <= 23
+      - pgbackrest_backup_minute | string is match('^[0-9]{1,2}$')
+      - pgbackrest_backup_minute | int <= 59
+    fail_msg: Set the existing Debian cluster's PostgreSQL unit and valid pgBackRest settings.
+
+- name: Validate absolute paths for PostgreSQL and pgBackRest
+  ansible.builtin.assert:
+    that:
+      - item is match('^(/[A-Za-z0-9_.-]+)+$')
+      - "'..' not in item.split('/') and '.' not in item.split('/')"
+  loop:
+    - "{{ pgbackrest_pgdata }}"
+    - "{{ pgbackrest_postgresql_conf }}"
+    - "{{ pgbackrest_pg_socket_path }}"
+    - "{{ pgbackrest_repo_path }}"
+
+- name: Verify that the repository is separate from PGDATA
+  ansible.builtin.assert:
+    that:
+      - pgbackrest_repo_path != pgbackrest_pgdata
+      - not pgbackrest_repo_path.startswith(pgbackrest_pgdata + '/')
+      - not pgbackrest_pgdata.startswith(pgbackrest_repo_path + '/')
+
+- name: Read active cluster identity and archive settings
+  ansible.builtin.command:
+    argv: &pgbackrest_cluster_query
+      - /usr/bin/psql
+      - --no-psqlrc
+      - --no-align
+      - --tuples-only
+      - --no-password
+      - "--host={{ pgbackrest_pg_socket_path }}"
+      - "--port={{ pgbackrest_pg_port }}"
+      - --dbname=postgres
+      - --command
+      - >-
+        SELECT json_build_object(
+          'standby', pg_is_in_recovery(),
+          'pgdata', current_setting('data_directory'),
+          'config', current_setting('config_file'),
+          'wal_level', current_setting('wal_level'),
+          'archive_mode', current_setting('archive_mode'),
+          'archive_command', current_setting('archive_command'),
+          'archive_library', current_setting('archive_library', true),
+          'configured_archive_command', (
+            SELECT setting FROM pg_file_settings WHERE name = 'archive_command' AND applied
+            ORDER BY seqno DESC LIMIT 1))
+  become: true
+  become_user: postgres
+  check_mode: false
+  changed_when: false
+  register: pgbackrest_cluster_query
+
+- name: Require the expected primary and an available archive command
+  ansible.builtin.assert:
+    that:
+      - not pgbackrest_cluster.standby
+      - pgbackrest_cluster.pgdata == pgbackrest_pgdata
+      - pgbackrest_cluster.config == pgbackrest_postgresql_conf
+      - pgbackrest_cluster.wal_level in ['replica', 'logical']
+      - pgbackrest_cluster.archive_mode in ['off', 'on']
+      - not pgbackrest_cluster.archive_library
+      - pgbackrest_cluster.archive_command in ['', '(disabled)', pgbackrest_archive_command]
+      - pgbackrest_cluster.configured_archive_command in [none, '', pgbackrest_archive_command]
+    fail_msg: >-
+      The configured cluster must be the active primary with wal_level replica or logical.
+      An existing archive command or library needs a planned migration before pgBackRest can take over.
+  vars:
+    pgbackrest_cluster: "{{ pgbackrest_cluster_query.stdout | from_json }}"
+
+- name: Inspect the dedicated backup repository
+  ansible.builtin.stat:
+    path: "{{ pgbackrest_repo_path }}"
+  register: pgbackrest_repo
+
+- name: Require a dedicated repository directory owned by postgres if it exists
+  ansible.builtin.assert:
+    that:
+      - pgbackrest_repo.stat.isdir and pgbackrest_repo.stat.pw_name == 'postgres'
+  when: pgbackrest_repo.stat.exists
+
+- name: Install pgBackRest and cron
+  ansible.builtin.apt:
+    name:
+      - cron
+      - pgbackrest
+    state: present
+  register: pgbackrest_packages
+
+- name: Create the backup repository
+  ansible.builtin.file:
+    path: "{{ pgbackrest_repo_path }}"
+    state: directory
+    owner: postgres
+    group: postgres
+    mode: "0700"
+
+- name: Configure the local pgBackRest repository and stanza
+  ansible.builtin.template:
+    src: pgbackrest.conf.j2
+    dest: /etc/pgbackrest-buluma.conf
+    owner: root
+    group: postgres
+    mode: "0640"
+
+- name: Initialize and verify stanza metadata before enabling archiving
+  ansible.builtin.command:
+    cmd: "{{ pgbackrest_command }} --log-level-console=info stanza-create"
+  become: true
+  become_user: postgres
+  register: pgbackrest_stanza_create
+  changed_when: "'already exists' not in pgbackrest_stanza_create.stdout"
+
+- name: Configure PostgreSQL WAL archiving
+  ansible.builtin.blockinfile:
+    path: "{{ pgbackrest_postgresql_conf }}"
+    marker: "# {mark} BULUMA PGBACKREST"
+    block: |
+      archive_mode = 'on'
+      archive_command = '{{ pgbackrest_archive_command }}'
+  register: pgbackrest_postgresql_archive
+
+- name: Apply and verify PostgreSQL archiving settings
+  when:
+    - not ansible_check_mode
+    - >-
+      pgbackrest_postgresql_archive.changed
+      or (pgbackrest_cluster_query.stdout | from_json).archive_mode != 'on'
+      or (pgbackrest_cluster_query.stdout | from_json).archive_command != pgbackrest_archive_command
+  block:
+    - name: Restart the configured PostgreSQL cluster
+      ansible.builtin.service:
+        name: "{{ pgbackrest_postgresql_service }}"
+        state: restarted
+
+    - name: Read the restarted cluster's archive settings
+      ansible.builtin.command:
+        argv: *pgbackrest_cluster_query
+      become: true
+      become_user: postgres
+      changed_when: false
+      register: pgbackrest_restarted_cluster
+
+    - name: Verify that PostgreSQL applied the archive configuration
+      ansible.builtin.assert:
+        that:
+          - pgbackrest_cluster.archive_mode == 'on'
+          - pgbackrest_cluster.archive_command == pgbackrest_archive_command
+          - not pgbackrest_cluster.archive_library
+        fail_msg: PostgreSQL has another source overriding the managed WAL archive settings.
+      vars:
+        pgbackrest_cluster: "{{ pgbackrest_restarted_cluster.stdout | from_json }}"
+
+- name: Schedule full and differential backups
+  ansible.builtin.template:
+    src: cron.j2
+    dest: /etc/cron.d/pgbackrest-buluma
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode or not pgbackrest_packages.changed
+
+- name: Enable and start cron
+  ansible.builtin.service:
+    name: cron
+    enabled: true
+    state: started
+  when: not ansible_check_mode

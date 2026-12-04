@@ -1,0 +1,8 @@
+---
+#
+# Ansible managed
+#
+repository:
+  description: Schedule pgBackRest backups and archive WAL for a Debian PostgreSQL primary.
+  homepage: https://buluma.github.io/
+  topics: backup, database, pgbackrest, postgresql, ansible, molecule, playbook

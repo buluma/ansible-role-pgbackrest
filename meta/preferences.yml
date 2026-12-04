@@ -1,0 +1,8 @@
+---
+platforms:
+  - name: Debian
+    versions:
+      - bookworm
+      - trixie
+docker_image: docker-molecule-images
+docker_tag: debian12

@@ -1,0 +1,3 @@
+# {{ ansible_managed }}
+{{ pgbackrest_backup_minute }} {{ pgbackrest_backup_hour }} * * 0 postgres {{ pgbackrest_command }} --type=full backup
+{{ pgbackrest_backup_minute }} {{ pgbackrest_backup_hour }} * * 1-6 postgres {{ pgbackrest_command }} --type=diff backup

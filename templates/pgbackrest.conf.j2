@@ -1,0 +1,9 @@
+# {{ ansible_managed }}
+[global]
+repo1-path={{ pgbackrest_repo_path }}
+repo1-retention-full={{ pgbackrest_retention_full }}
+
+[{{ pgbackrest_stanza }}]
+pg1-path={{ pgbackrest_pgdata }}
+pg1-port={{ pgbackrest_pg_port }}
+pg1-socket-path={{ pgbackrest_pg_socket_path }}

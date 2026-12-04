@@ -1,0 +1,40 @@
+---
+#
+# Ansible managed
+#
+dependency:
+  name: galaxy
+  enabled: false
+lint: |
+  set -e
+  yamllint .
+  ansible-lint
+driver:
+  name: docker
+platforms:
+  - name: "pgbackrest-${image:-docker-molecule-images}-${tag:-debian12}"
+    image: "${namespace:-buluma}/${image:-docker-molecule-images}:${tag:-debian12}"
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    privileged: true
+    pre_build_image: true
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_python_interpreter: /usr/bin/python3
+scenario:
+  test_sequence:
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy
+verifier:
+  name: ansible

@@ -1,0 +1,27 @@
+---
+- name: Prepare a disposable PostgreSQL primary
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install Python on minimal container images
+      ansible.builtin.raw: |
+        if [ ! -x /usr/bin/python3 ]; then
+          apt-get update -qq &&
+          DEBIAN_FRONTEND=noninteractive apt-get install -qy python3 &&
+          echo "Python installed"
+        fi
+      register: pgbackrest_test_python
+      changed_when: "'Python installed' in pgbackrest_test_python.stdout"
+
+    - name: Install PostgreSQL and test prerequisites
+      ansible.builtin.apt:
+        name:
+          - acl
+          - postgresql
+          - sudo
+        cache_valid_time: 3600
+    - name: Start the default cluster
+      ansible.builtin.service:
+        name: postgresql
+        state: started

@@ -1,0 +1,11 @@
+---
+- name: Configure pgBackRest on the default PostgreSQL cluster
+  hosts: all
+  become: true
+  roles:
+    - role: ansible-role-pgbackrest
+      pgbackrest_pgdata: "/var/lib/postgresql/{{ pgbackrest_test_version }}/main"
+      pgbackrest_postgresql_conf: "/etc/postgresql/{{ pgbackrest_test_version }}/main/postgresql.conf"
+      pgbackrest_postgresql_service: "postgresql@{{ pgbackrest_test_version }}-main"
+      pgbackrest_repo_path: /srv/pgbackrest
+      pgbackrest_test_version: "{{ {'12': '15', '13': '17'}[ansible_facts['distribution_major_version']] }}"
