@@ -30,14 +30,27 @@
       ansible.builtin.package:
         name:
           - acl
-          - "{{ 'postgresql-server' if ansible_facts['distribution'] == 'Fedora' else 'postgresql' }}"
+          - "{{ 'postgresql-server' if ansible_facts['os_family'] == 'RedHat' else 'postgresql' }}"
         state: present
 
-    - name: Initialize PostgreSQL on Fedora
+    - name: Make the system bus available on Enterprise Linux
+      when: ansible_facts['distribution'] in ['AlmaLinux', 'Rocky']
+      block:
+        - name: Install the D-Bus broker
+          ansible.builtin.package:
+            name: dbus-broker
+            state: present
+
+        - name: Start the system bus
+          ansible.builtin.service:
+            name: dbus
+            state: started
+
+    - name: Initialize PostgreSQL on RPM-based hosts
       ansible.builtin.command:
         cmd: /usr/bin/postgresql-setup --initdb
         creates: /var/lib/pgsql/data/PG_VERSION
-      when: ansible_facts['distribution'] == 'Fedora'
+      when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Start PostgreSQL
       ansible.builtin.service:

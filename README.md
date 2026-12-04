@@ -23,15 +23,15 @@ This example is taken from [`molecule/default/converge.yml`](https://github.com/
       noble: "16"
       resolute: "18"
     pgbackrest_test_version: "{{ pgbackrest_test_postgresql_versions[ansible_facts['distribution_release']] }}"
-    pgbackrest_test_fedora: "{{ ansible_facts['distribution'] == 'Fedora' }}"
+    pgbackrest_test_rpm: "{{ ansible_facts['os_family'] == 'RedHat' }}"
   roles:
     - role: ansible-role-pgbackrest
       pgbackrest_pgdata: >-
-        {{ '/var/lib/pgsql/data' if pgbackrest_test_fedora else '/var/lib/postgresql/' ~ pgbackrest_test_version ~ '/main' }}
+        {{ '/var/lib/pgsql/data' if pgbackrest_test_rpm else '/var/lib/postgresql/' ~ pgbackrest_test_version ~ '/main' }}
       pgbackrest_postgresql_conf: >-
-        {{ '/var/lib/pgsql/data/postgresql.conf' if pgbackrest_test_fedora
+        {{ '/var/lib/pgsql/data/postgresql.conf' if pgbackrest_test_rpm
         else '/etc/postgresql/' ~ pgbackrest_test_version ~ '/main/postgresql.conf' }}
-      pgbackrest_postgresql_service: "{{ 'postgresql' if pgbackrest_test_fedora else 'postgresql@' ~ pgbackrest_test_version ~ '-main' }}"
+      pgbackrest_postgresql_service: "{{ 'postgresql' if pgbackrest_test_rpm else 'postgresql@' ~ pgbackrest_test_version ~ '-main' }}"
       pgbackrest_repo_path: /srv/pgbackrest
 ```
 
@@ -70,14 +70,27 @@ The machine needs to be prepared. In CI this is done using [`molecule/default/pr
       ansible.builtin.package:
         name:
           - acl
-          - "{{ 'postgresql-server' if ansible_facts['distribution'] == 'Fedora' else 'postgresql' }}"
+          - "{{ 'postgresql-server' if ansible_facts['os_family'] == 'RedHat' else 'postgresql' }}"
         state: present
 
-    - name: Initialize PostgreSQL on Fedora
+    - name: Make the system bus available on Enterprise Linux
+      when: ansible_facts['distribution'] in ['AlmaLinux', 'Rocky']
+      block:
+        - name: Install the D-Bus broker
+          ansible.builtin.package:
+            name: dbus-broker
+            state: present
+
+        - name: Start the system bus
+          ansible.builtin.service:
+            name: dbus
+            state: started
+
+    - name: Initialize PostgreSQL on RPM-based hosts
       ansible.builtin.command:
         cmd: /usr/bin/postgresql-setup --initdb
         creates: /var/lib/pgsql/data/PG_VERSION
-      when: ansible_facts['distribution'] == 'Fedora'
+      when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Start PostgreSQL
       ansible.builtin.service:
@@ -89,7 +102,7 @@ Also see a [full explanation and example](https://buluma.github.io/how-to-use-th
 
 ## Deploying on an existing primary
 
-Run the role after PostgreSQL is installed and running, for example after `buluma.postgres` or after `buluma.postgresql_replication` on the primary only. The role supports a single PostgreSQL cluster per host with the standard `postgres` account and local socket authentication. The supported distributions are Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, and Fedora 44 on x86-64. Set the data directory, active configuration file, cluster-specific service unit, and dedicated repository path explicitly. If you connect to the host as an unprivileged Ansible user, install `acl` so Ansible can transfer modules for the `postgres` account.
+Run the role after PostgreSQL is installed and running, for example after `buluma.postgres` or after `buluma.postgresql_replication` on the primary only. The role supports a single PostgreSQL cluster per host with the standard `postgres` account and local socket authentication. The supported distributions are Debian 12 and 13, Ubuntu 22.04, 24.04 and 26.04, Fedora 44 on x86-64, and AlmaLinux and Rocky Linux 9 and 10 on x86-64 and ARM64. Set the data directory, active configuration file, cluster-specific service unit, and dedicated repository path explicitly. If you connect to the host as an unprivileged Ansible user, install `acl` so Ansible can transfer modules for the `postgres` account.
 
 Add the following role entry after the PostgreSQL role in a play with `become: true`.
 
@@ -102,7 +115,7 @@ roles:
     pgbackrest_repo_path: /srv/pgbackrest
 ```
 
-On Fedora, the distribution cluster normally uses `/var/lib/pgsql/data` for PGDATA and `postgresql` for the service unit. The role installs the signed pgBackRest RPM from the PostgreSQL Yum repository and restricts that repository to pgBackRest. On SELinux-enforcing hosts, ensure host policy gives PostgreSQL access to the chosen repository and pgBackRest log paths.
+On Fedora, AlmaLinux and Rocky Linux, the distribution cluster normally uses `/var/lib/pgsql/data` for PGDATA and `postgresql` for the service unit. The role installs the signed pgBackRest RPM from the PostgreSQL Yum repository and restricts that repository to pgBackRest and the PGDG libssh2 dependency required on AlmaLinux and Rocky Linux. For AlmaLinux and Rocky Linux, use one of the latest two minor releases in each major version, as required by the PostgreSQL Yum repository. On SELinux-enforcing hosts, ensure host policy gives PostgreSQL access to the chosen repository and pgBackRest log paths.
 
 Place the repository on dedicated storage outside PGDATA. Mount the storage before applying the role, and give any existing repository directory to `postgres`. The role will refuse to replace another archive command or library. It restarts the selected cluster when enabling WAL archiving, so allow for a maintenance window. In a replicated deployment, point the role at the current primary and plan backup continuity separately when promoting a standby.
 
@@ -171,6 +184,8 @@ Molecule runs against these [container images](https://hub.docker.com/u/buluma):
 |---------|----|
 |[Debian](https://hub.docker.com/r/buluma/docker-molecule-images)|bookworm, trixie|
 |[Fedora](https://hub.docker.com/r/buluma/docker-molecule-images)|44 (x86-64)|
+|[AlmaLinux](https://hub.docker.com/r/buluma/docker-molecule-images)|9, 10|
+|[Rocky Linux](https://hub.docker.com/r/buluma/docker-molecule-images)|9, 10|
 |[Ubuntu](https://hub.docker.com/r/buluma/docker-molecule-images)|jammy, noble, resolute|
 
 The role requires ansible-core 2.19 or later.

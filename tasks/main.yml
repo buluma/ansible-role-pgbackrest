@@ -6,9 +6,11 @@
         (ansible_facts['distribution'] == 'Debian' and ansible_facts['distribution_major_version'] in ['12', '13'])
         or (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['distribution_version'] in ['22.04', '24.04', '26.04'])
         or (pgbackrest_fedora and ansible_facts['distribution_major_version'] == '44' and ansible_facts['architecture'] == 'x86_64')
+        or (pgbackrest_enterprise_linux and ansible_facts['distribution_major_version'] in ['9', '10']
+        and ansible_facts['architecture'] in ['aarch64', 'x86_64'])
       - pgbackrest_stanza is match('^[A-Za-z0-9_-]+$')
       - >-
-        pgbackrest_postgresql_service is match('^postgresql(-[0-9]+)?$') if pgbackrest_fedora
+        pgbackrest_postgresql_service is match('^postgresql(-[0-9]+)?$') if pgbackrest_rpm
         else pgbackrest_postgresql_service is match('^postgresql@[0-9]+-[A-Za-z0-9_-]+$')
       - pgbackrest_pg_port | string is match('^[0-9]+$')
       - pgbackrest_pg_port | int >= 1 and pgbackrest_pg_port | int <= 65535
@@ -19,7 +21,7 @@
       - pgbackrest_backup_minute | int <= 59
     fail_msg: >-
       Set the existing cluster's PostgreSQL unit and valid pgBackRest settings on
-      Debian 12/13, Ubuntu 22.04/24.04/26.04, or Fedora 44 x86_64.
+      Debian 12/13, Ubuntu 22.04/24.04/26.04, Fedora 44 x86_64, or AlmaLinux/Rocky Linux 9/10 x86_64 or aarch64.
 
 - name: Validate absolute paths for PostgreSQL and pgBackRest
   ansible.builtin.assert:
@@ -97,42 +99,68 @@
       - pgbackrest_repo.stat.isdir and pgbackrest_repo.stat.pw_name == 'postgres'
   when: pgbackrest_repo.stat.exists
 
-- name: Configure the PostgreSQL RPM source on Fedora
-  when: pgbackrest_fedora
+- name: Configure the PostgreSQL RPM source
+  when: pgbackrest_rpm
   block:
-    - name: Install GnuPG for signing-key verification
-      ansible.builtin.package:
-        name: gnupg2
-        state: present
-      register: pgbackrest_fedora_gnupg
+    - name: Download the checksum-verified PostgreSQL RPM signing key
+      ansible.builtin.get_url:
+        url: "{{ pgbackrest_pgdg_signing_key }}"
+        dest: "{{ pgbackrest_pgdg_key_file }}"
+        checksum: "sha256:{{ pgbackrest_pgdg_key_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: pgbackrest_pgdg_key_download
 
-    - name: Trust the verified PostgreSQL Fedora signing key
-      ansible.builtin.rpm_key:
-        key: "{{ pgbackrest_fedora_signing_key }}"
-        fingerprint: D4BF08AE67A0B4C7A1DBCCD240BCA2B408B40D20
-        state: present
-      when: not ansible_check_mode or not pgbackrest_fedora_gnupg.changed
+    # The RPM database can contain distribution keys that older GnuPG versions cannot parse.
+    - name: Check whether RPM trusts the PostgreSQL signing key
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/rpm
+          - --query
+          - --queryformat
+          - '%{VERSION}\n'
+          - gpg-pubkey
+      register: pgbackrest_pgdg_key_query
+      changed_when: false
+      failed_when: pgbackrest_pgdg_key_query.rc not in [0, 1]
+      check_mode: false
 
-    - name: Enable only pgBackRest from the PostgreSQL Fedora repository
+    - name: Import the verified key into the native RPM keyring
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/rpmkeys
+          - --import
+          - "{{ pgbackrest_pgdg_key_file }}"
+      when:
+        - not ansible_check_mode
+        # RPM 4 reports short key IDs, while RPM 6 reports full fingerprints.
+        - >-
+          pgbackrest_pgdg_key_download.changed
+          or (pgbackrest_pgdg_fingerprint not in pgbackrest_pgdg_key_query.stdout_lines
+          and pgbackrest_pgdg_fingerprint[-8:] not in pgbackrest_pgdg_key_query.stdout_lines)
+      changed_when: true
+
+    - name: Limit the PostgreSQL RPM repository to pgBackRest and its dependency
       ansible.builtin.yum_repository:
         name: pgbackrest-pgdg
         description: PostgreSQL RPM repository for pgBackRest
-        baseurl: "https://download.postgresql.org/pub/repos/yum/common/fedora/fedora-44-x86_64/"
-        includepkgs:
-          - pgbackrest
+        baseurl: "https://download.postgresql.org/pub/repos/yum/common/{{ pgbackrest_pgdg_repo_path }}/"
+        # Enterprise Linux builds require the PGDG libssh2 RPM.
+        includepkgs: "{{ ['pgbackrest', 'pgdg-libssh2'] if pgbackrest_enterprise_linux else ['pgbackrest'] }}"
         gpgcheck: true
-        gpgkey: "{{ pgbackrest_fedora_signing_key }}"
+        gpgkey: "file://{{ pgbackrest_pgdg_key_file }}"
         state: present
-      register: pgbackrest_fedora_repository
+      register: pgbackrest_pgdg_repository
 
 - name: Install pgBackRest and the system scheduler
   ansible.builtin.package:
     name:
       - pgbackrest
-      - "{{ 'cronie' if pgbackrest_fedora else 'cron' }}"
+      - "{{ 'cronie' if pgbackrest_rpm else 'cron' }}"
     state: present
   register: pgbackrest_packages
-  when: not ansible_check_mode or not (pgbackrest_fedora_repository.changed | default(false))
+  when: not ansible_check_mode or not (pgbackrest_pgdg_repository.changed | default(false))
 
 - name: Create the backup repository
   ansible.builtin.file:
@@ -209,7 +237,7 @@
 
 - name: Enable and start cron
   ansible.builtin.service:
-    name: "{{ 'crond' if pgbackrest_fedora else 'cron' }}"
+    name: "{{ 'crond' if pgbackrest_rpm else 'cron' }}"
     enabled: true
     state: started
   when: not ansible_check_mode

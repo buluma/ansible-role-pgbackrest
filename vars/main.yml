@@ -2,4 +2,18 @@
 pgbackrest_command: "/usr/bin/pgbackrest --config=/etc/pgbackrest-buluma.conf --stanza={{ pgbackrest_stanza }}"
 pgbackrest_archive_command: "{{ pgbackrest_command }} archive-push %p"
 pgbackrest_fedora: "{{ ansible_facts['distribution'] == 'Fedora' }}"
-pgbackrest_fedora_signing_key: "https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-Fedora"
+pgbackrest_enterprise_linux: "{{ ansible_facts['distribution'] in ['AlmaLinux', 'Rocky'] }}"
+pgbackrest_rpm: "{{ pgbackrest_fedora or pgbackrest_enterprise_linux }}"
+pgbackrest_pgdg_repo_path: >-
+  {{ 'fedora/fedora' if pgbackrest_fedora else 'redhat/rhel' }}-{{ ansible_facts['distribution_major_version'] }}-{{ ansible_facts['architecture'] }}
+pgbackrest_pgdg_key_type: >-
+  {{ 'Fedora' if pgbackrest_fedora else ('AARCH64-RHEL' if ansible_facts['architecture'] == 'aarch64' else 'RHEL') }}
+pgbackrest_pgdg_signing_key: "https://download.postgresql.org/pub/repos/yum/keys/PGDG-RPM-GPG-KEY-{{ pgbackrest_pgdg_key_type }}"
+pgbackrest_pgdg_key_file: "/etc/pki/rpm-gpg/PGDG-RPM-GPG-KEY-{{ pgbackrest_pgdg_key_type }}"
+# Fedora and Enterprise Linux x86_64 use the same PostgreSQL key.
+pgbackrest_pgdg_fingerprint: >-
+  {{ 'b031f89fc983e98262906b6e177b343bb9738825' if pgbackrest_pgdg_key_type == 'AARCH64-RHEL'
+  else 'd4bf08ae67a0b4c7a1dbccd240bca2b408b40d20' }}
+pgbackrest_pgdg_key_sha256: >-
+  {{ 'cc506fa92aa97e8e58f88551a2ec99a61d9d603f7f2c1ae0c06191f58c29979f' if pgbackrest_pgdg_key_type == 'AARCH64-RHEL'
+  else 'a70c9527426017d00fa4e6f9d2941d515357a27a7be82e155248ece53bbe5453' }}

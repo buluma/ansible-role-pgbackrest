@@ -4,6 +4,10 @@ platforms:
     versions:
       - bookworm
       - trixie
+  - name: EL
+    versions:
+      - "10"
+      - "9"
   - name: Fedora
     versions:
       # PGDG ships the Fedora 44 x86_64 package. Fedora 45 is outside the shared Python test matrix.
